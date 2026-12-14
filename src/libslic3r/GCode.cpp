@@ -8598,9 +8598,19 @@ std::string GCode::preamble()
 }
 
 // called by GCode::process_layer()
+std::string GCode::leave_nonplanar_path()
+{
+    if (! m_nonplanar_lift_pending)
+        return {};
+    m_nonplanar_lift_pending = false;
+    // Straight up to the layer's Z, which is above everything printed so far, before any wipe or travel moves
+    // sideways: at the Z the path ended at, they could cut into the surface it was printed on.
+    return m_writer.travel_to_z(m_nominal_z, "leave non-planar surface", true);
+}
+
 std::string GCode::change_layer(coordf_t print_z)
 {
-    std::string gcode;
+    std::string gcode = this->leave_nonplanar_path();
     if (m_layer_count > 0)
         // Increment a progress bar indicator.
         gcode += m_writer.update_progress(++ m_layer_index, m_layer_count);
@@ -9610,6 +9620,13 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
 
     const ExtrusionPathSloped* sloped = dynamic_cast<const ExtrusionPathSloped*>(&path);
 
+    // A curved layer of conformal non-planar printing is thinner than flat where the top of the object is lower;
+    // a curved top layer is not.
+    const NonPlanarWarp *nonplanar_warp = path.nonplanar && m_layer != nullptr ? m_layer->object()->nonplanar_warp() : nullptr;
+    const auto nonplanar_thickness_ratio = [nonplanar_warp](const Point3 &p) {
+        return nonplanar_warp ? nonplanar_warp->thickness_ratio(unscale(Point(p.x(), p.y()))) : 1.;
+    };
+
     const auto get_sloped_z = [&sloped, this](double z_ratio) {
         const auto height = sloped->height;
         return lerp(m_nominal_z - height, m_nominal_z, z_ratio);
@@ -9624,6 +9641,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     // path is 2D. But in slope lift case, lift z is done in travel_to function.
     // Add m_need_change_layer_lift_z when change_layer in case of no lift if m_last_pos is equal to path.first_point() by chance
     Point first_point = path.first_point();
+    // A path that goes on from where a non-planar one ended needs no lift in between.
+    if (m_nonplanar_lift_pending && m_last_pos_defined && m_last_pos.to_point() == first_point && path.nonplanar)
+        m_nonplanar_lift_pending = false;
     if (!m_last_pos_defined || m_last_pos.to_point() != first_point || m_need_change_layer_lift_z ||
         slope_need_z_travel) {
         const bool _last_pos_undefined = !m_last_pos_defined;
@@ -10322,7 +10342,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         coordf_t z_diff = unscale_(line.b.z());
 
                         double extrusion_ratio = 1;
-                        if (path.role() != erIroning && !path.nonplanar) {
+                        if (path.nonplanar) {
+                            extrusion_ratio = nonplanar_thickness_ratio(line.b);
+                        } else if (path.role() != erIroning) {
                             extrusion_ratio = (path.height + z_diff) / path.height;
                         }
 
@@ -10530,7 +10552,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 coordf_t z_diff = unscale_(processed_point.p.z());
 
                 double extrusion_ratio = 1;
-                if (path.role() != erIroning && !path.nonplanar) {
+                if (path.nonplanar) {
+                    extrusion_ratio = nonplanar_thickness_ratio(processed_point.p);
+                } else if (path.role() != erIroning) {
                     extrusion_ratio = (path.height + z_diff) / path.height;
                 }
 
@@ -10568,9 +10592,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
       m_last_notgapfill_extrusion_role = path.role();
     }
 
-    if (path.nonplanar)
-        // Leave the part straight up, before any wipe or travel moves sideways at this Z.
-        gcode += m_writer.travel_to_z(m_nominal_z, "leave non-planar surface", true);
+    // The nozzle leaves a non-planar path straight up, but only once it moves on elsewhere: see leave_nonplanar_path().
+    m_nonplanar_lift_pending = path.nonplanar;
 
     this->set_last_pos(path.last_point());
     return gcode;
@@ -10693,7 +10716,7 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
     bool could_be_wipe_disabled       = false;
     // Save state of use_external_mp_once for the case that will be needed to call twice m_avoid_crossing_perimeters.travel_to.
     const bool used_external_mp_once  = m_avoid_crossing_perimeters.used_external_mp_once();
-    std::string gcode;
+    std::string gcode = this->leave_nonplanar_path();
     bool exclusion_volume_travel_rerouted = false;
 
     const auto active_extruder_id = [this]() {

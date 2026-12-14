@@ -895,7 +895,7 @@ bool PrintObject::need_z_contouring() const
     }
 
     // The curved layers of non-planar surfaces are made in the contouring step too.
-    return ! m_nonplanar_surfaces.empty();
+    return ! m_nonplanar_surfaces.empty() || m_nonplanar_warp;
 }
 
 void PrintObject::contour_z()
@@ -910,6 +910,7 @@ void PrintObject::contour_z()
     if (zaa_enabled)
         this->contour_z_layers();
     this->make_nonplanar_layers();
+    this->unwarp_nonplanar_layers();
     m_print->throw_if_canceled();
 
     this->set_done(posContouring);
@@ -1598,6 +1599,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "make_overhang_printable_angle"
             || opt_key == "make_overhang_printable_hole_size"
             || opt_key == "nonplanar_enabled"
+            || opt_key == "nonplanar_mode"
+            || opt_key == "nonplanar_transition_height"
             || opt_key == "nonplanar_max_angle"
             || opt_key == "nonplanar_max_height"
             || opt_key == "nonplanar_layers"

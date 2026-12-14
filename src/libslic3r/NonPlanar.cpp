@@ -12,6 +12,11 @@
 //    infill and lowers every point onto the surface, one layer height deeper for each curved layer below the
 //    top one. The paths are added to the layer that reaches the top of the surface, so everything under the
 //    surface is printed before them, and they carry their Z per point like Z-contoured paths.
+//
+// The conformal mode curves every layer instead. PrintObject::build_nonplanar_warp(), before slicing, measures
+// the object's top and sets up a NonPlanarWarp that flattens it. The object is sliced in that flattened frame,
+// so the whole pipeline runs unchanged, and PrintObject::unwarp_nonplanar_layers(), in the contouring step,
+// bends every path back. The G-code generator scales the flow by the local layer thickness.
 
 #include "NonPlanar.hpp"
 
@@ -29,13 +34,18 @@
 #include "Fill/FillBase.hpp"
 #include "Flow.hpp"
 #include "Geometry.hpp"
+#include "I18N.hpp"
 #include "Layer.hpp"
 #include "Model.hpp"
 #include "Print.hpp"
 #include "SLA/IndexedMesh.hpp"
 #include "Surface.hpp"
 #include "TriangleMesh.hpp"
+#include "TextureDisplacement.hpp"
 #include "TriangleMeshSlicer.hpp"
+
+//! macro used to mark string used at localization, return same string
+#define L(s) Slic3r::I18N::translate(s)
 
 namespace Slic3r {
 
@@ -61,10 +71,10 @@ static coordf_t layer_top_z(const Layer &layer, const SlicingParameters &slicing
     return layer.print_z - slicing_params.object_print_z_min;
 }
 
-static bool nonplanar_enabled(const PrintObject &object)
+static bool nonplanar_enabled(const PrintObject &object, NonPlanarMode mode)
 {
-    return object.config().nonplanar_enabled.value && ! object.print()->config().belt_printer.value &&
-           ! object.print()->config().spiral_mode.value;
+    return object.config().nonplanar_enabled.value && object.config().nonplanar_mode.value == mode &&
+           ! object.print()->config().belt_printer.value && ! object.print()->config().spiral_mode.value;
 }
 
 // The Z of the surface above `xy`, found by a ray cast down from above `z_top`. Empty where the ray misses.
@@ -80,7 +90,7 @@ static std::optional<double> surface_z_at(const sla::IndexedMesh &mesh, const Ve
 void PrintObject::detect_nonplanar_surfaces()
 {
     m_nonplanar_surfaces.clear();
-    if (! nonplanar_enabled(*this) || m_layers.size() < 3)
+    if (! nonplanar_enabled(*this, npmTopSurfaces) || m_layers.size() < 3)
         return;
 
     BOOST_LOG_TRIVIAL(info) << "Detecting non-planar surfaces...";
@@ -438,6 +448,292 @@ void PrintObject::make_nonplanar_layers()
         else
             layerm->fills.entities.push_back(collection);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Conformal mode
+
+// The thinnest a curved layer may get, as a fraction of its flat thickness.
+static constexpr double NONPLANAR_MIN_THICKNESS_RATIO = 0.5;
+// Spacing of the grid the top is measured on, in mm, and the radius it is smoothed over.
+static constexpr double NONPLANAR_GRID_STEP     = 0.5;
+static constexpr double NONPLANAR_SMOOTH_RADIUS = 2.;
+// Longest triangle edge of the mesh before it is deformed, in mm: the deformation bends straight edges.
+static constexpr float  NONPLANAR_MAX_EDGE      = 1.f;
+
+NonPlanarWarp::NonPlanarWarp(const Vec2d &origin, double step, size_t nx, size_t ny, std::vector<float> top, coordf_t z_base, coordf_t z_top)
+    : m_origin(origin), m_step(step), m_nx(nx), m_ny(ny), m_top(std::move(top)), m_z_base(z_base), m_z_top(z_top)
+{}
+
+double NonPlanarWarp::top_at(const Vec2d &p) const
+{
+    const double gx = std::clamp((p.x() - m_origin.x()) / m_step, 0., double(m_nx - 1));
+    const double gy = std::clamp((p.y() - m_origin.y()) / m_step, 0., double(m_ny - 1));
+    const size_t ix = std::min(size_t(gx), m_nx > 1 ? m_nx - 2 : 0);
+    const size_t iy = std::min(size_t(gy), m_ny > 1 ? m_ny - 2 : 0);
+    const double fx = m_nx > 1 ? gx - double(ix) : 0.;
+    const double fy = m_ny > 1 ? gy - double(iy) : 0.;
+    auto at = [this](size_t x, size_t y) { return double(m_top[std::min(y, m_ny - 1) * m_nx + std::min(x, m_nx - 1)]); };
+    return (1. - fy) * ((1. - fx) * at(ix, iy) + fx * at(ix + 1, iy)) + fy * ((1. - fx) * at(ix, iy + 1) + fx * at(ix + 1, iy + 1));
+}
+
+double NonPlanarWarp::thickness_ratio(const Vec2d &p) const
+{
+    return std::clamp((this->top_at(p) - m_z_base) / (m_z_top - m_z_base), NONPLANAR_MIN_THICKNESS_RATIO, 1.);
+}
+
+double NonPlanarWarp::warp(const Vec2d &p, double z) const
+{
+    return z <= m_z_base ? z : m_z_base + (z - m_z_base) / this->thickness_ratio(p);
+}
+
+double NonPlanarWarp::unwarp(const Vec2d &p, double z_flat) const
+{
+    return z_flat <= m_z_base ? z_flat : m_z_base + (z_flat - m_z_base) * this->thickness_ratio(p);
+}
+
+void NonPlanarWarp::warp(indexed_triangle_set &its) const
+{
+    for (stl_vertex &v : its.vertices)
+        v.z() = float(this->warp(Vec2d(v.x(), v.y()), v.z()));
+}
+
+void PrintObject::build_nonplanar_warp()
+{
+    m_nonplanar_warp.reset();
+    if (! nonplanar_enabled(*this, npmConformal) || m_layers.size() < 3)
+        return;
+
+    auto warn = [this](const std::string &message) {
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, message);
+        BOOST_LOG_TRIVIAL(warning) << message;
+    };
+
+    // The deformation is applied where the object's model parts are sliced. Modifiers, painting, scarf seams
+    // and supports are made from the undeformed object, so they would not line up.
+    for (const ModelVolume *volume : this->model_object()->volumes)
+        if (! volume->is_model_part()) {
+            warn(L("Conformal non-planar layers are off for an object with modifiers, negative volumes or support "
+                   "enforcers or blockers. The object is printed with flat layers."));
+            return;
+        }
+    if (this->model_object()->is_mm_painted() || this->model_object()->is_fuzzy_skin_painted() ||
+        m_config.enable_support.value) {
+        warn(L("Conformal non-planar layers are off for an object with painting or supports. The object is printed "
+               "with flat layers."));
+        return;
+    }
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
+        const PrintRegionConfig &config = this->printing_region(region_id).config();
+        if (config.seam_slope_type.value != SeamScarfType::None || config.zaa_enabled.value) {
+            warn(L("Conformal non-planar layers are off for an object with scarf seams or Z contouring. The object "
+                   "is printed with flat layers."));
+            return;
+        }
+    }
+
+    const indexed_triangle_set its = nonplanar_object_mesh(*this);
+    if (its.indices.empty())
+        return;
+    const sla::IndexedMesh mesh(its);
+    BoundingBoxf3 bbox;
+    for (const stl_vertex &v : its.vertices)
+        bbox.merge(v.cast<double>());
+
+    // 1) Measure the top on a grid by casting rays down.
+    const Vec2d  size  = to_2d(bbox.size());
+    const double step  = std::max(NONPLANAR_GRID_STEP, std::sqrt(size.x() * size.y() / 1e6));
+    const size_t nx    = size_t(std::ceil(size.x() / step)) + 1;
+    const size_t ny    = size_t(std::ceil(size.y() / step)) + 1;
+    const Vec2d  origin = to_2d(bbox.min);
+    std::vector<float> top(nx * ny, std::numeric_limits<float>::quiet_NaN());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, ny), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t iy = range.begin(); iy < range.end(); ++iy)
+            for (size_t ix = 0; ix < nx; ++ix)
+                if (std::optional<double> z = surface_z_at(mesh, origin + Vec2d(double(ix), double(iy)) * step, bbox.max.z()))
+                    top[iy * nx + ix] = float(*z);
+    });
+    m_print->throw_if_canceled();
+    const std::vector<char> on_part = [&top]() {
+        std::vector<char> out(top.size());
+        for (size_t i = 0; i < top.size(); ++i)
+            out[i] = ! std::isnan(top[i]);
+        return out;
+    }();
+
+    // 2) Fill the cells off the object from their nearest neighbours, so the top is defined everywhere.
+    {
+        std::vector<size_t> queue;
+        for (size_t i = 0; i < top.size(); ++i)
+            if (on_part[i])
+                queue.push_back(i);
+        if (queue.empty())
+            return;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const size_t i = queue[head], ix = i % nx, iy = i / nx;
+            auto visit = [&](size_t j) {
+                if (std::isnan(top[j])) {
+                    top[j] = top[i];
+                    queue.push_back(j);
+                }
+            };
+            if (ix > 0) visit(i - 1);
+            if (ix + 1 < nx) visit(i + 1);
+            if (iy > 0) visit(i - nx);
+            if (iy + 1 < ny) visit(i + nx);
+        }
+    }
+
+    // 3) Smooth it, so small features of the top do not crease the layers, and check that it is gentle.
+    std::vector<float> smooth = top;
+    {
+        const int radius = std::max(1, int(std::lround(NONPLANAR_SMOOTH_RADIUS / step)));
+        std::vector<float> tmp(smooth.size());
+        for (int pass = 0; pass < 2; ++pass) {
+            for (size_t iy = 0; iy < ny; ++iy)
+                for (size_t ix = 0; ix < nx; ++ix) {
+                    double sum = 0.;
+                    int    n   = 0;
+                    for (int d = -radius; d <= radius; ++d) {
+                        const long x = long(ix) + d;
+                        if (x >= 0 && x < long(nx)) { sum += smooth[iy * nx + size_t(x)]; ++n; }
+                    }
+                    tmp[iy * nx + ix] = float(sum / n);
+                }
+            for (size_t iy = 0; iy < ny; ++iy)
+                for (size_t ix = 0; ix < nx; ++ix) {
+                    double sum = 0.;
+                    int    n   = 0;
+                    for (int d = -radius; d <= radius; ++d) {
+                        const long y = long(iy) + d;
+                        if (y >= 0 && y < long(ny)) { sum += tmp[size_t(y) * nx + ix]; ++n; }
+                    }
+                    smooth[iy * nx + ix] = float(sum / n);
+                }
+        }
+    }
+    const double max_slope = std::tan(Geometry::deg2rad(m_config.nonplanar_max_angle.value));
+    double       steepest  = 0.;
+    float        low       = std::numeric_limits<float>::max();
+    for (size_t iy = 0; iy < ny; ++iy)
+        for (size_t ix = 0; ix < nx; ++ix) {
+            const size_t i = iy * nx + ix;
+            if (! on_part[i])
+                continue;
+            low = std::min(low, smooth[i]);
+            if (ix + 1 < nx && on_part[i + 1])
+                steepest = std::max(steepest, std::abs(double(smooth[i + 1] - smooth[i])) / step);
+            if (iy + 1 < ny && on_part[i + nx])
+                steepest = std::max(steepest, std::abs(double(smooth[i + nx] - smooth[i])) / step);
+        }
+    // Where the smoothed top runs below the real one, the real one counts, so the flattened top never rises above
+    // z_top.
+    for (size_t i = 0; i < top.size(); ++i)
+        top[i] = std::max(top[i], smooth[i]);
+
+    const coordf_t layer_height = m_config.layer_height.value;
+    const coordf_t z_top        = bbox.max.z();
+    const coordf_t height       = z_top - coordf_t(low);
+    if (height < layer_height)
+        // Flat enough to print flat.
+        return;
+    if (height > m_config.nonplanar_max_height.value + EPSILON) {
+        warn(L("The top of the object is higher than the maximum non-planar height allows. The object is printed "
+               "with flat layers."));
+        return;
+    }
+    if (steepest > max_slope + EPSILON) {
+        warn(L("The top of the object is steeper than the maximum non-planar angle in places. The object is printed "
+               "with flat layers."));
+        return;
+    }
+
+    // 4) Where the layers start to curve: the transition height below the lowest point of the top, but never into
+    //    the first layer, and low enough that no layer gets thinner than the limit.
+    const coordf_t first_layer_top = layer_top_z(*m_layers.front(), m_slicing_params);
+    const coordf_t transition      = m_config.nonplanar_transition_height.value;
+    coordf_t       z_base          = transition > 0. ? std::max(first_layer_top, coordf_t(low) - transition) : first_layer_top;
+    // (low - z_base) / (z_top - z_base) >= ratio
+    z_base = std::min(z_base, (coordf_t(low) - NONPLANAR_MIN_THICKNESS_RATIO * z_top) / (1. - NONPLANAR_MIN_THICKNESS_RATIO));
+    if (z_base < first_layer_top - EPSILON) {
+        warn(L("The object is too thin under its top for conformal non-planar layers. The object is printed with "
+               "flat layers."));
+        return;
+    }
+
+    m_nonplanar_warp = std::make_shared<NonPlanarWarp>(origin, step, nx, ny, std::move(top), z_base, z_top);
+    BOOST_LOG_TRIVIAL(info) << "Conformal non-planar layers from Z " << z_base << " to the top at " << low << " - " << z_top;
+}
+
+indexed_triangle_set nonplanar_warp_mesh(const NonPlanarWarp &warp, indexed_triangle_set its)
+{
+    its = subdivide_mesh_uniform(its, NONPLANAR_MAX_EDGE);
+    warp.warp(its);
+    return its;
+}
+
+// Bends a path sliced in the flattened frame back into the object's: resamples it and gives each point its Z
+// offset from the layer's flat Z.
+static void unwarp_path(const NonPlanarWarp &warp, ExtrusionPath &path, coordf_t z_flat)
+{
+    const Points3 &pts = path.polyline.points;
+    if (pts.size() < 2)
+        return;
+    Polyline3 out;
+    auto add = [&](const Vec2d &p) {
+        const coord_t dz = scaled<coord_t>(warp.unwarp(p, z_flat) - z_flat);
+        out.append(Point3(scaled<coord_t>(p.x()), scaled<coord_t>(p.y()), dz));
+    };
+    add(unscale(Point(pts.front().x(), pts.front().y())));
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        const Vec2d a = unscale(Point(pts[i].x(), pts[i].y()));
+        const Vec2d b = unscale(Point(pts[i + 1].x(), pts[i + 1].y()));
+        const int   segments = std::max(1, int(std::ceil((b - a).norm() / NONPLANAR_RESOLUTION)));
+        for (int j = 1; j <= segments; ++j)
+            add(a + (b - a) * (double(j) / segments));
+    }
+    path.polyline    = std::move(out);
+    path.z_contoured = true;
+    path.nonplanar   = true;
+}
+
+static void unwarp_entity(const NonPlanarWarp &warp, ExtrusionEntity &entity, coordf_t z_flat)
+{
+    if (auto *path = dynamic_cast<ExtrusionPath *>(&entity)) {
+        // Scarf seams and Z contouring keep conformal layers off, see build_nonplanar_warp().
+        assert(dynamic_cast<ExtrusionPathSloped *>(path) == nullptr);
+        unwarp_path(warp, *path, z_flat);
+    } else if (auto *multipath = dynamic_cast<ExtrusionMultiPath *>(&entity)) {
+        for (ExtrusionPath &p : multipath->paths)
+            unwarp_path(warp, p, z_flat);
+    } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(&entity)) {
+        for (ExtrusionPath &p : loop->paths)
+            unwarp_path(warp, p, z_flat);
+    } else if (auto *collection = dynamic_cast<ExtrusionEntityCollection *>(&entity)) {
+        for (ExtrusionEntity *child : collection->entities)
+            unwarp_entity(warp, *child, z_flat);
+    }
+}
+
+void PrintObject::unwarp_nonplanar_layers()
+{
+    if (! m_nonplanar_warp)
+        return;
+    BOOST_LOG_TRIVIAL(info) << "Bending conformal non-planar layers...";
+    const NonPlanarWarp &warp = *m_nonplanar_warp;
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [this, &warp](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+            m_print->throw_if_canceled();
+            Layer         *layer  = m_layers[layer_id];
+            const coordf_t z_flat = layer_top_z(*layer, m_slicing_params);
+            if (z_flat <= warp.z_base() + EPSILON)
+                continue;
+            for (LayerRegion *layerm : layer->m_regions) {
+                unwarp_entity(warp, layerm->perimeters, z_flat);
+                unwarp_entity(warp, layerm->fills, z_flat);
+            }
+        }
+    });
 }
 
 } // namespace Slic3r

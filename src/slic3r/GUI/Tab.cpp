@@ -3529,6 +3529,8 @@ void TabPrint::build()
 
         optgroup = page->new_optgroup(L("Non-planar top surfaces"), L"param_z_contouring");
         optgroup->append_single_option_line("nonplanar_enabled", "quality_settings_nonplanar");
+        optgroup->append_single_option_line("nonplanar_mode", "quality_settings_nonplanar#non-planar-mode");
+        optgroup->append_single_option_line("nonplanar_transition_height", "quality_settings_nonplanar#transition-height");
         optgroup->append_single_option_line("nonplanar_max_angle", "quality_settings_nonplanar#maximum-angle");
         optgroup->append_single_option_line("nonplanar_max_height", "quality_settings_nonplanar#maximum-height");
         optgroup->append_single_option_line("nonplanar_layers", "quality_settings_nonplanar#non-planar-layers");

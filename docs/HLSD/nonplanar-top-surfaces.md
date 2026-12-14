@@ -1,6 +1,11 @@
 # Non-planar top surfaces
 
-Gently sloped, upward facing surfaces are printed as a few curved layers that follow the surface, instead of as the stair-stepped tops of flat layers. This removes the steps on shallow domes and slopes and gives the top a continuous skin. The feature is off by default (`nonplanar_enabled`) and is set per object.
+Gently sloped, upward facing surfaces are printed with curved layers that follow the surface, instead of as the stair-stepped tops of flat layers. This removes the steps on shallow domes and slopes and gives the top a continuous skin. The feature is off by default (`nonplanar_enabled`) and is set per object. It has two modes (`nonplanar_mode`):
+
+- **Top surfaces**: the object is printed flat, and each gently sloped top gets a few curved layers laid over it. Works on any object; only the skin is curved.
+- **Conformal**: every layer is curved, going over from flat at the bottom to the shape of the top, so infill and walls follow the top too. Needs a top that is gently sloped everywhere, such as a plate with a wavy or domed top.
+
+Most of this document is about the top surfaces mode; the conformal mode has its own section below.
 
 It differs from Z contouring (`zaa_*`, `ContourZ.cpp`), which only nudges the points of the top-most flat layer by up to one layer height. Here the curved layers reach several millimetres below the layer that prints them, and the flat layers under them are cut back to make room.
 
@@ -27,9 +32,18 @@ Curved paths are `ExtrusionPath`s with `z_contoured` and `nonplanar` set. Their 
 
 - The extrusion amount is not scaled by the Z offset: a curved layer keeps its height everywhere.
 - The nozzle reaches the start of a path at the layer's `print_z` and then moves straight down, because a sloped travel could cut through the surface.
-- At the end of a path the nozzle moves straight back up to `print_z` before any wipe or travel.
+- Before the next travel, wipe or layer change, the nozzle moves straight back up to `print_z` (`GCode::leave_nonplanar_path`). A path that goes on from where the previous one ended needs no lift.
 
 The layer that prints a surface may have empty layers below it, where the flat layers were cut away. The empty-layer check in `GCode` does not flag such a layer.
+
+## Conformal mode
+
+The conformal mode deforms the object instead of adding to it, so the whole slicing pipeline runs unchanged on the deformed object.
+
+- **Before slicing** (`PrintObject::build_nonplanar_warp`, called from `PrintObject::slice` once the layers are laid out): the top is measured by vertical ray casts on a 0.5 mm grid, cells off the object are filled from their neighbours, and the result is smoothed over about 2 mm so small features of the top do not crease the layers. Where the smoothed top runs below the real one the real one counts, so the deformed top never rises above the object's height and no layer is lost. The mode stays off, with a warning, when the top is higher than `nonplanar_max_height`, steeper than `nonplanar_max_angle`, or when the object has modifiers, painting, supports, scarf seams or Z contouring, which are made from the undeformed object and would not line up.
+- **The deformation** (`NonPlanarWarp`): above `z_base`, a point at height `z` over a top at `S(x, y)` moves to `z_base + (z - z_base) / k` with `k = (S - z_base) / (z_top - z_base)`, so the top lands flat at the object's height and `z_base` stays put. `z_base` is the top of the first layer, or `nonplanar_transition_height` below the lowest point of the top, lowered where needed so that `k` never falls below 0.5. The model parts are subdivided to 1 mm edges and deformed where they are sliced (`slice_volume` in `PrintObjectSlice.cpp`).
+- **After the paths are made** (`PrintObject::unwarp_nonplanar_layers`, in the contouring step): every path of every layer above `z_base` is resampled every 0.2 mm and each point is moved down to `z_base + (z_flat - z_base) * k`. The paths get `z_contoured` and `nonplanar`, so they are travelled to and left like curved top layers.
+- **G-code**: a curved layer is `k` times as thick as flat at each point, so the extrusion of a `nonplanar` path is scaled by `NonPlanarWarp::thickness_ratio` at each point when the object has a deformation.
 
 ## Limits
 

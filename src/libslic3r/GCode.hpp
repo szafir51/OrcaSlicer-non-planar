@@ -572,6 +572,8 @@ protected:
     std::string     preamble();
     // BBS
     std::string     change_layer(coordf_t print_z);
+    // Lifts the nozzle straight up off the non-planar path it just printed, if it has not yet.
+    std::string     leave_nonplanar_path();
     // Bedslinger model: derive the Y-axis acceleration limit from the machine force/bed-mass config
     // and the mass already printed. Yields the min machine Y acceleration when the A2L config keys are
     // unset (i.e. every existing printer), so it is inert for them.
@@ -850,6 +852,8 @@ protected:
     // Orca: the last extruded wall is an outer wall with retract_after_outer_wall on,
     // so the next travel ignores the retraction threshold
     bool                                m_retract_after_last_path { false };
+    // The last path was non-planar, so the nozzle has to go straight up before it moves elsewhere.
+    bool                                m_nonplanar_lift_pending { false };
     // Orca: the next extruded path starts an outer wall on an overhang; tag it for the preview.
     bool                                m_outer_overhang_tag_pending{false};
     // How many times will change_layer() be called?

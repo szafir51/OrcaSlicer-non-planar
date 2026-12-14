@@ -1557,6 +1557,8 @@ static std::vector<std::string> s_Preset_print_options{
     "make_overhang_printable_angle",
     "make_overhang_printable_hole_size",
     "nonplanar_enabled",
+    "nonplanar_mode",
+    "nonplanar_transition_height",
     "nonplanar_max_angle",
     "nonplanar_max_height",
     "nonplanar_layers",

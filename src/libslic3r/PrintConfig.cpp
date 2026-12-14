@@ -5675,6 +5675,50 @@ void PrintConfigDef::init_fff_params()
     def->mode     = comExpert;
     def->set_default_value(new ConfigOptionFloat(0.05));
 
+    def = this->add("nonplanar_enabled", coBool);
+    def->label    = L("Non-planar top surfaces");
+    def->category = L("Quality");
+    def->tooltip  = L("Print the top layers of gently sloped, upward facing surfaces as curved layers that follow "
+                      "the model surface instead of as stair-stepped flat layers. The flat layers below such a "
+                      "surface stop short of it, and the curved layers are printed on top of them.\n"
+                      "The nozzle moves down into the part while printing them, so check that the printhead "
+                      "clears the part: see Maximum angle and Maximum height.");
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("nonplanar_max_angle", coFloat);
+    def->label    = L("Maximum angle");
+    def->category = L("Quality");
+    def->tooltip  = L("Only surfaces sloped by at most this angle from horizontal are printed non-planar. "
+                      "Keep it below the angle of the nozzle cone, or the nozzle side will hit the surface. "
+                      "The same angle is used to keep the nozzle clear of other parts of the object.");
+    def->sidetext = u8"°";	// degrees, don't need translation
+    def->min      = 1;
+    def->max      = 60;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionFloat(15));
+
+    def = this->add("nonplanar_max_height", coFloat);
+    def->label    = L("Maximum height");
+    def->category = L("Quality");
+    def->tooltip  = L("Maximum height difference within one non-planar surface. Set it to the free length of "
+                      "the nozzle below the heater block, so the heater block never reaches the part. "
+                      "Surfaces higher than this are printed flat.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min      = 0.1;
+    def->max      = 50;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionFloat(3));
+
+    def = this->add("nonplanar_layers", coInt);
+    def->label    = L("Non-planar layers");
+    def->category = L("Quality");
+    def->tooltip  = L("Number of curved layers printed on a non-planar surface, each one layer height thick.");
+    def->min      = 1;
+    def->max      = 20;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionInt(3));
+
     def = this->add("layer_change_gcode", coString);
     def->label = L("Layer change G-code");
     def->tooltip = L("This G-code is inserted at every layer change after the Z lift.");

@@ -2433,7 +2433,12 @@ std::vector<GCode::LayerToPrint> GCode::collect_layers_to_print(const PrintObjec
                 + std::max(0., extra_gap);
             // Negative support_contact_z is not taken into account, it can result in false positives in cases
 
-            if (has_extrusions && layer_to_print.print_z() > maximal_print_z + 2. * EPSILON) {
+            // The curved layers of a non-planar surface reach down to the flat layers below it, however far
+            // below this layer those end.
+            const bool prints_nonplanar = layer_to_print.object_layer &&
+                std::any_of(object.nonplanar_surfaces().begin(), object.nonplanar_surfaces().end(),
+                            [&layer_to_print](const NonPlanarSurface &surface) { return surface.layer_id == layer_to_print.object_layer->id(); });
+            if (has_extrusions && ! prints_nonplanar && layer_to_print.print_z() > maximal_print_z + 2. * EPSILON) {
                 // Belt printers: a *leading* empty range (no prior extrusion layer, so the
                 // gap starts at Z=0) is not a floating object — it is just the belt lead-in.
                 // The part rests on the conveyor as it advances, so the first material can
@@ -9626,7 +9631,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         double z = DBL_MAX;
         if (sloped != nullptr) {
             z =  get_sloped_z(sloped->slope_begin.z_ratio);
-        } else if (path.z_contoured && !path.polyline.lines().empty()) {
+        } else if (path.z_contoured && !path.nonplanar && !path.polyline.lines().empty()) {
+            // A non-planar path may start far below print_z, so it is reached at print_z and the nozzle then
+            // moves straight down to it below; a sloped travel could cut through the surface it is printed on.
             z = unscale_(path.polyline.lines().begin()->a.z()) + m_nominal_z;
         }
 
@@ -10315,7 +10322,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         coordf_t z_diff = unscale_(line.b.z());
 
                         double extrusion_ratio = 1;
-                        if (path.role() != erIroning) {
+                        if (path.role() != erIroning && !path.nonplanar) {
                             extrusion_ratio = (path.height + z_diff) / path.height;
                         }
 
@@ -10523,7 +10530,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 coordf_t z_diff = unscale_(processed_point.p.z());
 
                 double extrusion_ratio = 1;
-                if (path.role() != erIroning) {
+                if (path.role() != erIroning && !path.nonplanar) {
                     extrusion_ratio = (path.height + z_diff) / path.height;
                 }
 
@@ -10560,6 +10567,10 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     if (path.role() != ExtrusionRole::erGapFill) {
       m_last_notgapfill_extrusion_role = path.role();
     }
+
+    if (path.nonplanar)
+        // Leave the part straight up, before any wipe or travel moves sideways at this Z.
+        gcode += m_writer.travel_to_z(m_nominal_z, "leave non-planar surface", true);
 
     this->set_last_pos(path.last_point());
     return gcode;

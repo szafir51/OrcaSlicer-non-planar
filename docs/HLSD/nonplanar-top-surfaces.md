@@ -1,0 +1,38 @@
+# Non-planar top surfaces
+
+Gently sloped, upward facing surfaces are printed as a few curved layers that follow the surface, instead of as the stair-stepped tops of flat layers. This removes the steps on shallow domes and slopes and gives the top a continuous skin. The feature is off by default (`nonplanar_enabled`) and is set per object.
+
+It differs from Z contouring (`zaa_*`, `ContourZ.cpp`), which only nudges the points of the top-most flat layer by up to one layer height. Here the curved layers reach several millimetres below the layer that prints them, and the flat layers under them are cut back to make room.
+
+## Settings
+
+- `nonplanar_max_angle`: only facets sloped by at most this angle are part of a surface. The same angle stands for the slope of the nozzle cone when the printhead is checked against the rest of the object, so it must not exceed the nozzle's own.
+- `nonplanar_max_height`: the largest height difference within one surface. It stands for the free length of the nozzle below the heater block.
+- `nonplanar_layers`: how many curved layers are printed, each one `layer_height` thick.
+
+## Pipeline
+
+The work is spread over three existing steps, all in `NonPlanar.cpp`.
+
+1. **Slice** (`PrintObject::detect_nonplanar_surfaces`, called from `PrintObject::slice` right after the volumes are sliced, so that the raw slice backup, perimeters and supports all see the result).
+   - Facets facing up within the angle limit, with nothing of the object above them, are grouped into connected surfaces. Each surface gets its XY footprint and its Z range.
+   - A surface is dropped when it is flat (less than a layer high), taller than the maximum height, too close to the first layer, too small for an outline and infill, or when the printhead would hit the object. That check looks at every layer printed before the curved layers: anything outside the footprint that stands above the lowest point of the lowest curved layer must stay out of a cone of the angle limit, capped at the maximum height.
+   - Inside the footprint, each flat layer keeps only the part where the surface lies at least the depth of the curved layers above its top (give or take half a layer). That area is the mesh sliced that much higher.
+2. **Prepare infill** (`PrintObject::mark_nonplanar_covered_tops`, right after `detect_surfaces_type`): the tops of the trimmed flat layers are covered by the curved layers, so inside a footprint `stTop` becomes `stInternalSolid`. They are printed as solid support for the curved layers and get no top shells of their own.
+3. **Contouring** (`PrintObject::make_nonplanar_layers`, from `PrintObject::contour_z`, after Z contouring if that is on): for each curved layer, bottom up, the footprint gets an outline and monotonic rectilinear solid infill, alternating by 90 degrees. Every path is resampled every 0.2 mm and each point is moved onto the surface by a vertical ray cast, one layer height deeper for each curved layer below the top one. The paths go into one `no_sort` collection in the fills of the first layer whose top reaches the top of the surface, so everything under the surface is printed first and the nozzle never has to go above that layer's `print_z`.
+
+## Paths and G-code
+
+Curved paths are `ExtrusionPath`s with `z_contoured` and `nonplanar` set. Their points carry Z relative to the layer's `print_z`, as Z-contoured paths do, so arc fitting and simplification already leave them alone. `nonplanar` changes three things in `GCode::_extrude`:
+
+- The extrusion amount is not scaled by the Z offset: a curved layer keeps its height everywhere.
+- The nozzle reaches the start of a path at the layer's `print_z` and then moves straight down, because a sloped travel could cut through the surface.
+- At the end of a path the nozzle moves straight back up to `print_z` before any wipe or travel.
+
+The layer that prints a surface may have empty layers below it, where the flat layers were cut away. The empty-layer check in `GCode` does not flag such a layer.
+
+## Limits
+
+- Only the object's model parts are considered; negative volumes and modifiers do not shape the surfaces.
+- The reachability check covers the object itself, not other objects on the plate, and treats the heater block as no wider than the nozzle cone at the maximum height.
+- Belt printers and spiral vase mode never use non-planar surfaces.

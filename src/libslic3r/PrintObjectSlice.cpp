@@ -953,6 +953,8 @@ void PrintObject::slice()
     m_layers = new_layers(this, generate_object_layers(m_slicing_params, layer_height_profile, this->precise_z_height()));
     this->slice_volumes();
     m_print->throw_if_canceled();
+    // Trims the flat layers under non-planar top surfaces, before anything is derived from the slices.
+    this->detect_nonplanar_surfaces();
 
     // Belt floor Z-shift: where is the belt surface in final slicer space?
     //

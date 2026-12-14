@@ -1450,6 +1450,11 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,              wall_maximum_deviation))
     ((ConfigOptionFloat,              make_overhang_printable_angle))
     ((ConfigOptionFloat,              make_overhang_printable_hole_size))
+    // Non-planar top surfaces
+    ((ConfigOptionBool,               nonplanar_enabled))
+    ((ConfigOptionFloat,              nonplanar_max_angle))
+    ((ConfigOptionFloat,              nonplanar_max_height))
+    ((ConfigOptionInt,                nonplanar_layers))
     ((ConfigOptionFloat,              tree_support_branch_distance_organic))
     ((ConfigOptionPercent,            tree_support_top_rate))
     ((ConfigOptionFloat,              tree_support_branch_diameter_organic))

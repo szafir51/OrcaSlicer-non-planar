@@ -167,8 +167,11 @@ void PrintObject::detect_nonplanar_surfaces()
                 triangles.emplace_back(std::move(triangle));
             }
         }
-        // A flat surface is printed flat already, and a taller one would let the heater block reach the part.
-        if (surface.z_max - surface.z_min < layer_height || surface.z_max - surface.z_min > max_height)
+        // A flat surface is printed flat already. The nozzle goes down from the top of the surface to the lowest
+        // point of the lowest curved layer, and beyond the maximum height the heater block or a probe beside the
+        // nozzle would reach the part.
+        if (surface.z_max - surface.z_min < layer_height ||
+            surface.z_max - surface.z_min + (num_layers - 1) * layer_height > max_height + EPSILON)
             continue;
         // The curved layers have to stay clear of the first layer.
         if (surface.z_min - shell_depth < first_layer_top + EPSILON || surface.z_max > object_top + layer_height)

@@ -7,7 +7,7 @@ It differs from Z contouring (`zaa_*`, `ContourZ.cpp`), which only nudges the po
 ## Settings
 
 - `nonplanar_max_angle`: only facets sloped by at most this angle are part of a surface. The same angle stands for the slope of the nozzle cone when the printhead is checked against the rest of the object, so it must not exceed the nozzle's own.
-- `nonplanar_max_height`: the largest height difference within one surface. It stands for the free length of the nozzle below the heater block.
+- `nonplanar_max_height`: how far the nozzle may go below the top of a surface, that is the surface's height plus the curved layers under its top one. It stands for the free length of the nozzle below the heater block, or below a probe mounted beside the nozzle.
 - `nonplanar_layers`: how many curved layers are printed, each one `layer_height` thick.
 
 ## Pipeline
@@ -16,7 +16,7 @@ The work is spread over three existing steps, all in `NonPlanar.cpp`.
 
 1. **Slice** (`PrintObject::detect_nonplanar_surfaces`, called from `PrintObject::slice` right after the volumes are sliced, so that the raw slice backup, perimeters and supports all see the result).
    - Facets facing up within the angle limit, with nothing of the object above them, are grouped into connected surfaces. Each surface gets its XY footprint and its Z range.
-   - A surface is dropped when it is flat (less than a layer high), taller than the maximum height, too close to the first layer, too small for an outline and infill, or when the printhead would hit the object. That check looks at every layer printed before the curved layers: anything outside the footprint that stands above the lowest point of the lowest curved layer must stay out of a cone of the angle limit, capped at the maximum height.
+   - A surface is dropped when it is flat (less than a layer high), deeper than the maximum height (its height plus the curved layers under the top one), too close to the first layer, too small for an outline and infill, or when the printhead would hit the object. That check looks at every layer printed before the curved layers: anything outside the footprint that stands above the lowest point of the lowest curved layer must stay out of a cone of the angle limit, capped at the maximum height.
    - Inside the footprint, each flat layer keeps only the part where the surface lies at least the depth of the curved layers above its top (give or take half a layer). That area is the mesh sliced that much higher.
 2. **Prepare infill** (`PrintObject::mark_nonplanar_covered_tops`, right after `detect_surfaces_type`): the tops of the trimmed flat layers are covered by the curved layers, so inside a footprint `stTop` becomes `stInternalSolid`. They are printed as solid support for the curved layers and get no top shells of their own.
 3. **Contouring** (`PrintObject::make_nonplanar_layers`, from `PrintObject::contour_z`, after Z contouring if that is on): for each curved layer, bottom up, the footprint gets an outline and monotonic rectilinear solid infill, alternating by 90 degrees. Every path is resampled every 0.2 mm and each point is moved onto the surface by a vertical ray cast, one layer height deeper for each curved layer below the top one. The paths go into one `no_sort` collection in the fills of the first layer whose top reaches the top of the surface, so everything under the surface is printed first and the nozzle never has to go above that layer's `print_z`.

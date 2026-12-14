@@ -5701,9 +5701,10 @@ void PrintConfigDef::init_fff_params()
     def = this->add("nonplanar_max_height", coFloat);
     def->label    = L("Maximum height");
     def->category = L("Quality");
-    def->tooltip  = L("Maximum height difference within one non-planar surface. Set it to the free length of "
-                      "the nozzle below the heater block, so the heater block never reaches the part. "
-                      "Surfaces higher than this are printed flat.");
+    def->tooltip  = L("How far the nozzle may go below the top of a non-planar surface: the height of the surface "
+                      "plus the curved layers under its top one. Set it to the free length of the nozzle below "
+                      "the heater block, or below a probe mounted beside the nozzle, minus a margin. "
+                      "Surfaces that need more are printed flat.");
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->min      = 0.1;
     def->max      = 50;

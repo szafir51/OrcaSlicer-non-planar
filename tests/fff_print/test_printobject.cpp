@@ -1201,6 +1201,22 @@ TEST_CASE("Non-planar top surfaces taller than the maximum height are printed fl
     CHECK(nonplanar_offsets(*print.objects().front()).empty());
 }
 
+TEST_CASE("The maximum height of non-planar top surfaces counts the curved layers below the top one", "[PrintObject][NonPlanar]")
+{
+    // The cone is 3 mm high and the 2 curved layers below the top one take the nozzle 2 * 0.2 mm deeper, 3.4 mm in all.
+    auto slice_with_max_height = [](const char *max_height) {
+        Print print;
+        Model model;
+        init_and_process_print({ cylinder_with_cone() }, print,
+                               { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_layers", "3" },
+                                 { "nonplanar_max_height", max_height } });
+        REQUIRE(print.objects().size() == 1);
+        return nonplanar_offsets(*print.objects().front()).size();
+    };
+    CHECK(slice_with_max_height("3.2") == 0);
+    CHECK(slice_with_max_height("3.5") == 1);
+}
+
 TEST_CASE("Non-planar top surfaces steeper than the maximum angle are printed flat", "[PrintObject][NonPlanar]")
 {
     // The cone slopes by about 8.5 degrees.

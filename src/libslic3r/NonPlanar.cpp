@@ -690,7 +690,13 @@ void PrintObject::build_nonplanar_warp()
             const Vec3f  n = (b - a).cross(c - a);
             const float  z_max = std::max({ a.z(), b.z(), c.z() });
             // Facing down flatter than the threshold, and above both the object's bottom and the support's reach.
-            if (-n.z() > max_cos * n.norm() && z_max > z_reach && std::min({ a.z(), b.z(), c.z() }) > bbox.min.z() + EPSILON) {
+            if (! (-n.z() > max_cos * n.norm() && z_max > z_reach && std::min({ a.z(), b.z(), c.z() }) > bbox.min.z() + EPSILON))
+                continue;
+            // And open below: where parts overlap, a face can lie inside the object, such as the bottom of one part
+            // resting on another. A ray down from just under it then leaves the object through its bottom.
+            const Vec3d below = ((a + b + c) / 3.f).cast<double>() - Vec3d(0., 0., 1e-3);
+            const sla::IndexedMesh::hit_result hit = mesh.query_ray_hit(below, { 0., 0., -1. });
+            if (! hit.is_hit() || ! hit.is_inside()) {
                 warn(L("Conformal non-planar layers are off for an object with supports reaching its curved layers. "
                        "Supports are allowed only under overhangs below the transition height. The object is printed "
                        "with flat layers."));

@@ -1416,3 +1416,39 @@ TEST_CASE("Conformal non-planar layers are off for a ramp steeper than the maxim
         CHECK((print.objects().front()->nonplanar_warp() != nullptr) == (std::string(angle) == "25"));
     }
 }
+
+TEST_CASE("Conformal non-planar layers allow supports only below the transition height", "[PrintObject][NonPlanar]")
+{
+    // A stem 2 mm high under the cylinder with a cone: an overhang at Z 2, the top from 7 to 10 mm.
+    TriangleMesh mushroom = make_cylinder(10., 2.);
+    TriangleMesh head     = cylinder_with_cone();
+    head.translate(0.f, 0.f, 2.f);
+    mushroom.merge(head);
+    auto process = [](Print &print, const TriangleMesh &mesh, const char *transition) {
+        init_and_process_print({ mesh }, print,
+                               { { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" },
+                                 { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                                 { "nonplanar_max_height", "5" }, { "nonplanar_transition_height", transition },
+                                 { "enable_support", "1" }, { "support_type", "normal(auto)" } });
+        REQUIRE(print.objects().size() == 1);
+        return print.objects().front();
+    };
+    SECTION("An object without overhangs keeps its curved layers with supports on") {
+        Print print;
+        CHECK(process(print, cylinder_with_cone(), "0")->nonplanar_warp() != nullptr);
+    }
+    SECTION("Supports reaching the curved layers turn them off") {
+        // The layers curve from the first layer up, so the support under the overhang would meet them.
+        Print print;
+        CHECK(process(print, mushroom, "0")->nonplanar_warp() == nullptr);
+    }
+    SECTION("Supports ending below the transition height leave them on") {
+        // The layers curve from 3 mm below the top's lowest point, Z 4, above the overhang and its support.
+        Print print;
+        const PrintObject *object = process(print, mushroom, "3");
+        REQUIRE(object->nonplanar_warp() != nullptr);
+        CHECK(object->nonplanar_warp()->z_base() == Catch::Approx(4.).margin(0.01));
+        CHECK(object->support_layer_count() > 0);
+        CHECK_FALSE(nonplanar_offsets(*object).empty());
+    }
+}

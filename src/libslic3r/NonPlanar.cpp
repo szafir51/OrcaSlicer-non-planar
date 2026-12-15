@@ -526,9 +526,8 @@ void PrintObject::build_nonplanar_warp()
             return;
         }
     if (this->model_object()->is_mm_painted() || this->model_object()->is_fuzzy_skin_painted() ||
-        m_config.enable_support.value) {
-        warn(L("Conformal non-planar layers are off for an object with painting or supports. The object is printed "
-               "with flat layers."));
+        this->model_object()->is_fdm_support_painted()) {
+        warn(L("Conformal non-planar layers are off for a painted object. The object is printed with flat layers."));
         return;
     }
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
@@ -675,6 +674,29 @@ void PrintObject::build_nonplanar_warp()
         warn(L("The object is too thin under its top for conformal non-planar layers. The object is printed with "
                "flat layers."));
         return;
+    }
+
+    // 5) Supports are made from the layers as sliced, and below z_base those are the object's own. A support that
+    //    reaches higher would meet the curved layers at the wrong height, so an overhang there that would get one
+    //    turns the warp off. With supports on but no such overhang, no support is made and the warp stays.
+    if (m_config.enable_support.value) {
+        const coordf_t z_reach = z_base - m_config.support_top_z_distance.value - layer_height;
+        // Supports go under overhangs flatter than the threshold angle. At 0 the overlap threshold decides, which at
+        // its default half a line width per layer is about 45 degrees. 5 degrees more covers what the slices round.
+        const int    threshold = m_config.support_threshold_angle.value;
+        const double max_cos   = std::cos(Geometry::deg2rad(std::min(85., (threshold > 0 ? threshold : 50.) + 5.)));
+        for (const stl_triangle_vertex_indices &face : its.indices) {
+            const Vec3f &a = its.vertices[face(0)], &b = its.vertices[face(1)], &c = its.vertices[face(2)];
+            const Vec3f  n = (b - a).cross(c - a);
+            const float  z_max = std::max({ a.z(), b.z(), c.z() });
+            // Facing down flatter than the threshold, and above both the object's bottom and the support's reach.
+            if (-n.z() > max_cos * n.norm() && z_max > z_reach && std::min({ a.z(), b.z(), c.z() }) > bbox.min.z() + EPSILON) {
+                warn(L("Conformal non-planar layers are off for an object with supports reaching its curved layers. "
+                       "Supports are allowed only under overhangs below the transition height. The object is printed "
+                       "with flat layers."));
+                return;
+            }
+        }
     }
 
     m_nonplanar_warp = std::make_shared<NonPlanarWarp>(origin, step, nx, ny, std::move(top), z_base, z_top);

@@ -1326,15 +1326,20 @@ TEST_CASE("The nozzle leaves a non-planar path straight up before it wipes", "[P
     // Every move sideways that does not extrude, a travel or a wipe, happens at the layer's Z or above it, never at
     // the Z of a curved path below it.
     GCodeReader reader;
-    double      layer_z    = 0.;
+    // The ";Z:" marker comes before the moves that end the layer below and before the move up to the new layer,
+    // so the new layer's Z counts only from its first extrusion.
+    double      next_layer_z = 0.;
+    double      layer_z      = 0.;
     size_t      sideways_low = 0;
     reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
         if (const std::string_view comment = line.comment(); comment.substr(0, 2) == "Z:")
-            layer_z = std::stod(std::string(comment.substr(2)));
+            next_layer_z = std::stod(std::string(comment.substr(2)));
         if (! line.cmd_is("G1") && ! line.cmd_is("G0"))
             return;
         const double z = line.new_Z(self);
-        if (! line.extruding(self) && line.dist_XY(self) > EPSILON && z < layer_z - 0.05)
+        if (line.extruding(self))
+            layer_z = next_layer_z;
+        else if (line.dist_XY(self) > EPSILON && z < layer_z - 0.05)
             ++sideways_low;
     });
     INFO("mode " << mode);

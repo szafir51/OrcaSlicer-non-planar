@@ -11104,7 +11104,8 @@ bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftTyp
 
 std::string GCode::retract(bool toolchange, bool is_last_retraction, LiftType lift_type, bool apply_instantly, ExtrusionRole role)
 {
-    std::string gcode;
+    // The wipe below moves sideways along the path just printed: off a non-planar one, the nozzle goes up first.
+    std::string gcode = this->leave_nonplanar_path();
 
     if (m_writer.filament() == nullptr)
         return gcode;

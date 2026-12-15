@@ -1315,3 +1315,28 @@ TEST_CASE("Conformal non-planar layers are extruded between flat layer heights l
     });
     CHECK(extruded_off_layer);
 }
+
+TEST_CASE("The nozzle leaves a non-planar path straight up before it wipes", "[PrintObject][NonPlanar]")
+{
+    const char *mode = GENERATE("top_surfaces", "conformal");
+    const std::string gcode = Slic3r::Test::slice({ cylinder_with_cone() },
+                                                  { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" },
+                                                    { "nonplanar_mode", mode }, { "nonplanar_max_height", "5" },
+                                                    { "wipe", "1" } });
+    // Every move sideways that does not extrude, a travel or a wipe, happens at the layer's Z or above it, never at
+    // the Z of a curved path below it.
+    GCodeReader reader;
+    double      layer_z    = 0.;
+    size_t      sideways_low = 0;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (const std::string_view comment = line.comment(); comment.substr(0, 2) == "Z:")
+            layer_z = std::stod(std::string(comment.substr(2)));
+        if (! line.cmd_is("G1") && ! line.cmd_is("G0"))
+            return;
+        const double z = line.new_Z(self);
+        if (! line.extruding(self) && line.dist_XY(self) > EPSILON && z < layer_z - 0.05)
+            ++sideways_low;
+    });
+    INFO("mode " << mode);
+    CHECK(sideways_low == 0);
+}

@@ -28,6 +28,7 @@
 #include "GCode/ThumbnailData.hpp"
 #include "GCode/GCodeProcessor.hpp"
 #include "MultiMaterialSegmentation.hpp"
+#include "NonPlanar.hpp"
 #include "BeltBrim.hpp"
 #include "BeltTransform.hpp"
 #include "ObjectID.hpp"
@@ -383,6 +384,10 @@ public:
     const PrintInstances&        instances() const      { return m_instances; }
     // Orca: Bounding box of each connected body, indexed by Layer::lslices_separated_component_ids.
     const std::vector<BoundingBox>& separated_body_bboxes() const { return m_separated_body_bboxes; }
+    // Non-planar top surfaces found when slicing, see NonPlanar.cpp.
+    const std::vector<NonPlanarSurface>& nonplanar_surfaces() const { return m_nonplanar_surfaces; }
+    // The deformation of conformal non-planar layers, null unless they are on, see NonPlanar.cpp.
+    const NonPlanarWarp*                 nonplanar_warp() const { return m_nonplanar_warp.get(); }
     PrintInstances &instances() { return m_instances; }
 
     // Whoever will get a non-const pointer to PrintObject will be able to modify its layers.
@@ -587,6 +592,13 @@ private:
     void ironing();
     bool need_z_contouring() const;
     void contour_z();
+    void contour_z_layers();
+    // Non-planar top surfaces, see NonPlanar.cpp.
+    void detect_nonplanar_surfaces();
+    void mark_nonplanar_covered_tops();
+    void make_nonplanar_layers();
+    void build_nonplanar_warp();
+    void unwarp_nonplanar_layers();
     // with_belt_brim = false leaves the belt brim to generate_belt_brim(), for a
     // caller that runs the support step of several objects in parallel.
     void generate_support_material(bool with_belt_brim = true);
@@ -712,6 +724,9 @@ private:
 
     FillAdaptive::RegionOctrees             m_adaptive_fill_octrees;
     std::vector<BoundingBox>                m_separated_body_bboxes;
+    // Non-planar top surfaces found by detect_nonplanar_surfaces() when slicing.
+    std::vector<NonPlanarSurface>           m_nonplanar_surfaces;
+    std::shared_ptr<const NonPlanarWarp>    m_nonplanar_warp;
     FillLightning::GeneratorPtr m_lightning_generator;
     AdaptiveInfillFields m_adaptive_infill_fields;
 

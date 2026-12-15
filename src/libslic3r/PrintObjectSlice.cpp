@@ -111,7 +111,8 @@ static std::vector<ExPolygons> slice_volume(
     const ModelVolume             &volume,
     const std::vector<float>      &zs,
     const MeshSlicingParamsEx     &params,
-    const std::function<void()>   &throw_on_cancel_callback)
+    const std::function<void()>   &throw_on_cancel_callback,
+    const NonPlanarWarp           *warp = nullptr)
 {
     std::vector<ExPolygons> layers;
     if (! zs.empty()) {
@@ -121,6 +122,12 @@ static std::vector<ExPolygons> slice_volume(
             params2.trafo = params2.trafo * volume.get_matrix();
             if (params2.trafo.rotation().determinant() < 0.)
                 its_flip_triangles(its);
+            if (warp != nullptr) {
+                // The deformation is not affine, so the mesh is moved into the slicing frame before it is applied.
+                its_transform(its, params2.trafo);
+                its = nonplanar_warp_mesh(*warp, std::move(its));
+                params2.trafo = Transform3d::Identity();
+            }
             layers = slice_mesh_ex(its, zs, params2, throw_on_cancel_callback);
             throw_on_cancel_callback();
         }
@@ -135,13 +142,14 @@ static std::vector<ExPolygons> slice_volume(
     const std::vector<float>                    &z,
     const std::vector<t_layer_height_range>     &ranges,
     const MeshSlicingParamsEx                   &params,
-    const std::function<void()>                 &throw_on_cancel_callback)
+    const std::function<void()>                 &throw_on_cancel_callback,
+    const NonPlanarWarp                         *warp = nullptr)
 {
     std::vector<ExPolygons> out;
     if (! z.empty() && ! ranges.empty()) {
         if (ranges.size() == 1 && z.front() >= ranges.front().first && z.back() < ranges.front().second) {
             // All layers fit into a single range.
-            out = slice_volume(volume, z, params, throw_on_cancel_callback);
+            out = slice_volume(volume, z, params, throw_on_cancel_callback, warp);
         } else {
             std::vector<float>                     z_filtered;
             std::vector<std::pair<size_t, size_t>> n_filtered;
@@ -157,7 +165,7 @@ static std::vector<ExPolygons> slice_volume(
                     n_filtered.emplace_back(std::make_pair(first, i));
             }
             if (! n_filtered.empty()) {
-                std::vector<ExPolygons> layers = slice_volume(volume, z_filtered, params, throw_on_cancel_callback);
+                std::vector<ExPolygons> layers = slice_volume(volume, z_filtered, params, throw_on_cancel_callback, warp);
                 out.assign(z.size(), ExPolygons());
                 i = 0;
                 for (const std::pair<size_t, size_t> &span : n_filtered)
@@ -196,7 +204,8 @@ static std::vector<VolumeSlices> slice_volumes_inner(
     const std::vector<PrintObjectRegions::LayerRangeRegions> &layer_ranges,
     const std::vector<float>                                 &zs,
     const std::function<void()>                              &throw_on_cancel_callback,
-    double                                                   *out_belt_min_z = nullptr)
+    double                                                   *out_belt_min_z = nullptr,
+    const NonPlanarWarp                                      *warp = nullptr)
 {
     model_volumes_sort_by_id(model_volumes);
 
@@ -258,7 +267,7 @@ static std::vector<VolumeSlices> slice_volumes_inner(
                     }
                     out.push_back({
                         model_volume->id(),
-                        slice_volume(*model_volume, zs, params, throw_on_cancel_callback)
+                        slice_volume(*model_volume, zs, params, throw_on_cancel_callback, warp)
                     });
                 }
             } else {
@@ -288,7 +297,7 @@ static std::vector<VolumeSlices> slice_volumes_inner(
                                 // Entire height band is spiral; no normal bottom layers inside the modifier.
                                 params_range.slicing_mode_normal_below_layer = 0;
                             }
-                            std::vector<ExPolygons> range_slices = slice_volume(*model_volume, z_range, params_range, throw_on_cancel_callback);
+                            std::vector<ExPolygons> range_slices = slice_volume(*model_volume, z_range, params_range, throw_on_cancel_callback, warp);
                             size_t j = 0;
                             for (size_t i = 0; i < zs.size(); ++i)
                                 if (layer_z_in_height_range(zs[i], layer_range.layer_height_range)) {
@@ -300,7 +309,7 @@ static std::vector<VolumeSlices> slice_volumes_inner(
                     } else {
                         out.push_back({
                             model_volume->id(),
-                            slice_volume(*model_volume, zs, slicing_ranges, params, throw_on_cancel_callback)
+                            slice_volume(*model_volume, zs, slicing_ranges, params, throw_on_cancel_callback, warp)
                         });
                     }
                 }
@@ -951,8 +960,12 @@ void PrintObject::slice()
     m_belt_global_z_offset    = 0.;
     this->clear_layers();
     m_layers = new_layers(this, generate_object_layers(m_slicing_params, layer_height_profile, this->precise_z_height()));
+    // Conformal non-planar layers slice the object with its top flattened.
+    this->build_nonplanar_warp();
     this->slice_volumes();
     m_print->throw_if_canceled();
+    // Trims the flat layers under non-planar top surfaces, before anything is derived from the slices.
+    this->detect_nonplanar_surfaces();
 
     // Belt floor Z-shift: where is the belt surface in final slicer space?
     //
@@ -1417,7 +1430,7 @@ void PrintObject::slice_volumes()
         objSliceByVolume = slice_volumes_inner(
             print->config(), this->config(), this->trafo_centered(),
             this->model_object()->volumes, m_shared_regions->layer_ranges, slice_zs, throw_on_cancel_callback,
-            &m_belt_min_z);
+            &m_belt_min_z, m_nonplanar_warp.get());
         // A painted modifier was sliced as its whole host, keep only what its paint covers.
         for (const ModelVolume *model_volume : this->model_object()->volumes)
             if (model_volume->is_painted_modifier())

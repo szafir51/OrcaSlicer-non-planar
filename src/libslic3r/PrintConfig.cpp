@@ -557,6 +557,12 @@ static t_config_enum_values s_keys_map_GapFillTarget {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(GapFillTarget)
 
+static t_config_enum_values s_keys_map_NonPlanarMode {
+    { "top_surfaces", npmTopSurfaces },
+    { "conformal",    npmConformal },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(NonPlanarMode)
+
 static const t_config_enum_values s_keys_map_SLADisplayOrientation = {
     { "landscape",      sladoLandscape},
     { "portrait",       sladoPortrait}
@@ -5674,6 +5680,81 @@ void PrintConfigDef::init_fff_params()
     def->max      = 100;
     def->mode     = comExpert;
     def->set_default_value(new ConfigOptionFloat(0.05));
+
+    def = this->add("nonplanar_enabled", coBool);
+    def->label    = L("Non-planar top surfaces");
+    def->category = L("Quality");
+    def->tooltip  = L("Print the top layers of gently sloped, upward facing surfaces as curved layers that follow "
+                      "the model surface instead of as stair-stepped flat layers. The flat layers below such a "
+                      "surface stop short of it, and the curved layers are printed on top of them.\n"
+                      "The nozzle moves down into the part while printing them, so check that the printhead "
+                      "clears the part: see Maximum angle and Maximum height.");
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("nonplanar_mode", coEnum);
+    def->label    = L("Non-planar mode");
+    def->category = L("Quality");
+    def->tooltip  = L("Top surfaces: the object is printed in flat layers, and gently sloped tops get a few curved "
+                      "layers laid over them at the end.\n"
+                      "Conformal: every layer is curved. The layers go over from flat at the bottom to the shape "
+                      "of the top, so the whole top follows the model without steps. This needs a top that is "
+                      "gently sloped everywhere, such as a plate with a wavy or domed top, and it varies the "
+                      "thickness of each layer from place to place.");
+    def->enum_keys_map = &ConfigOptionEnum<NonPlanarMode>::get_enum_values();
+    def->enum_values.push_back("top_surfaces");
+    def->enum_values.push_back("conformal");
+    def->enum_labels.push_back(L("Top surfaces"));
+    def->enum_labels.push_back(L("Conformal"));
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionEnum<NonPlanarMode>(npmTopSurfaces));
+
+    def = this->add("nonplanar_transition_height", coFloat);
+    def->label    = L("Transition height");
+    def->category = L("Quality");
+    def->tooltip  = L("Conformal mode: the height below the lowest point of the top over which the layers go over "
+                      "from flat to the shape of the top. Set to 0 to curve all layers above the first one.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min      = 0;
+    def->max      = 1000;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("nonplanar_max_angle", coFloat);
+    def->label    = L("Maximum angle");
+    def->category = L("Quality");
+    def->tooltip  = L("Only surfaces sloped by at most this angle from horizontal are printed non-planar. "
+                      "Keep it below the angle of the nozzle cone, or the nozzle side will hit the surface. "
+                      "The same angle is used to keep the nozzle clear of other parts of the object.");
+    def->sidetext = u8"°";	// degrees, don't need translation
+    def->min      = 1;
+    def->max      = 60;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionFloat(15));
+
+    def = this->add("nonplanar_max_height", coFloat);
+    def->label    = L("Maximum height");
+    def->category = L("Quality");
+    def->tooltip  = L("How far the nozzle may go below the top of a non-planar surface: the height of the surface "
+                      "plus the curved layers under its top one. Set it to the free length of the nozzle below "
+                      "the heater block, or below a probe mounted beside the nozzle, minus a margin. "
+                      "Surfaces that need more are printed flat.\n"
+                      "In the Conformal mode it limits the height of the object's top, from its lowest to its "
+                      "highest point.");
+    def->sidetext = L("mm");	// millimeters, CIS languages need translation
+    def->min      = 0.1;
+    def->max      = 50;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionFloat(3));
+
+    def = this->add("nonplanar_layers", coInt);
+    def->label    = L("Non-planar layers");
+    def->category = L("Quality");
+    def->tooltip  = L("Number of curved layers printed on a non-planar surface, each one layer height thick.");
+    def->min      = 1;
+    def->max      = 20;
+    def->mode     = comExpert;
+    def->set_default_value(new ConfigOptionInt(3));
 
     def = this->add("layer_change_gcode", coString);
     def->label = L("Layer change G-code");

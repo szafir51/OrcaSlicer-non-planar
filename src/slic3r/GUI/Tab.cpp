@@ -3526,6 +3526,14 @@ void TabPrint::build()
         optgroup->append_single_option_line("zaa_minimize_perimeter_height", "quality_settings_z_contouring#minimize-wall-height-angle");
         optgroup->append_single_option_line("zaa_min_z", "quality_settings_z_contouring#minimum-z-height");
         optgroup->append_single_option_line("zaa_dont_alternate_fill_direction", "quality_settings_z_contouring#dont-alternate-fill-direction");
+
+        optgroup = page->new_optgroup(L("Non-planar top surfaces"), L"param_z_contouring");
+        optgroup->append_single_option_line("nonplanar_enabled", "quality_settings_nonplanar");
+        optgroup->append_single_option_line("nonplanar_mode", "quality_settings_nonplanar#non-planar-mode");
+        optgroup->append_single_option_line("nonplanar_transition_height", "quality_settings_nonplanar#transition-height");
+        optgroup->append_single_option_line("nonplanar_max_angle", "quality_settings_nonplanar#maximum-angle");
+        optgroup->append_single_option_line("nonplanar_max_height", "quality_settings_nonplanar#maximum-height");
+        optgroup->append_single_option_line("nonplanar_layers", "quality_settings_nonplanar#non-planar-layers");
         // Orca: it's not used yet, so hide it in UI for now
         // optgroup->append_single_option_line("ironing_expansion");
 

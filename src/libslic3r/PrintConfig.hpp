@@ -463,6 +463,12 @@ enum GapFillTarget {
      gftEverywhere, gftTopBottom, gftNowhere
  };
 
+// How non-planar surfaces are printed, see NonPlanar.cpp.
+enum NonPlanarMode {
+    npmTopSurfaces, // flat layers, with curved top layers laid over gently sloped tops
+    npmConformal,   // every layer curved, going over from flat at the bottom to the shape of the top
+};
+
 
 enum LiftType {
     NormalLift,
@@ -873,6 +879,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(InfillStrategy)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillGradient)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonPlanarMode)
 
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
@@ -1450,6 +1457,13 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,              wall_maximum_deviation))
     ((ConfigOptionFloat,              make_overhang_printable_angle))
     ((ConfigOptionFloat,              make_overhang_printable_hole_size))
+    // Non-planar top surfaces
+    ((ConfigOptionBool,               nonplanar_enabled))
+    ((ConfigOptionEnum<NonPlanarMode>, nonplanar_mode))
+    ((ConfigOptionFloat,              nonplanar_transition_height))
+    ((ConfigOptionFloat,              nonplanar_max_angle))
+    ((ConfigOptionFloat,              nonplanar_max_height))
+    ((ConfigOptionInt,                nonplanar_layers))
     ((ConfigOptionFloat,              tree_support_branch_distance_organic))
     ((ConfigOptionPercent,            tree_support_top_rate))
     ((ConfigOptionFloat,              tree_support_branch_diameter_organic))

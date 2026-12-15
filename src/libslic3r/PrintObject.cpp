@@ -668,6 +668,8 @@ void PrintObject::prepare_infill()
     // by the cummulative area of the previous $layerm->fill_surfaces.
     this->detect_surfaces_type();
     m_print->throw_if_canceled();
+    // The tops of flat layers under a non-planar surface are covered by its curved layers.
+    this->mark_nonplanar_covered_tops();
 
     // Decide what surfaces are to be filled.
     // Here the stTop / stBottomBridge / stBottom infill is turned to just stInternal if zero top / bottom infill layers are configured.
@@ -892,7 +894,8 @@ bool PrintObject::need_z_contouring() const
             return true;
     }
 
-    return false;
+    // The curved layers of non-planar surfaces are made in the contouring step too.
+    return ! m_nonplanar_surfaces.empty() || m_nonplanar_warp;
 }
 
 void PrintObject::contour_z()
@@ -901,6 +904,20 @@ void PrintObject::contour_z()
         return;
     }
 
+    bool zaa_enabled = false;
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id)
+        zaa_enabled |= this->printing_region(region_id).config().zaa_enabled.value;
+    if (zaa_enabled)
+        this->contour_z_layers();
+    this->make_nonplanar_layers();
+    this->unwarp_nonplanar_layers();
+    m_print->throw_if_canceled();
+
+    this->set_done(posContouring);
+}
+
+void PrintObject::contour_z_layers()
+{
     m_print->set_status(40, L("Z contouring"));
     BOOST_LOG_TRIVIAL(debug) << "Contouring in parallel - start";
 
@@ -939,8 +956,6 @@ void PrintObject::contour_z()
     );
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Contouring in parallel - end";
-
-    this->set_done(posContouring);
 }
 
 // BBS
@@ -1583,6 +1598,12 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "make_overhang_printable"
             || opt_key == "make_overhang_printable_angle"
             || opt_key == "make_overhang_printable_hole_size"
+            || opt_key == "nonplanar_enabled"
+            || opt_key == "nonplanar_mode"
+            || opt_key == "nonplanar_transition_height"
+            || opt_key == "nonplanar_max_angle"
+            || opt_key == "nonplanar_max_height"
+            || opt_key == "nonplanar_layers"
             || opt_key == "interlocking_beam"
             || opt_key == "interlocking_orientation"
             || opt_key == "interlocking_beam_layer_count"

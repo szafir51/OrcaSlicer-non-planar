@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <catch2/catch_all.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -1117,4 +1118,338 @@ TEST_CASE("Fuzzy skin painting drops XY size compensation", "[PrintObject][Fuzzy
     CHECK(two_parts_uncompensated.area_mm2 > plain_uncompensated.area_mm2);
     CHECK(two_parts_compensated.area_mm2 < two_parts_uncompensated.area_mm2 - 1.);
     CHECK_FALSE(two_parts_compensated.warned_about_compensation);
+}
+
+// A cylinder 40 mm across and 5 mm high with a cone 3 mm high on top: the cone slopes by atan(3 / 20), about
+// 8.5 degrees, so it is a non-planar surface from Z 5 to Z 8.
+static TriangleMesh cylinder_with_cone()
+{
+    TriangleMesh mesh = make_cylinder(20., 5.);
+    TriangleMesh cone = make_cone(20., 3.);
+    cone.translate(0.f, 0.f, 5.f);
+    mesh.merge(cone);
+    return mesh;
+}
+
+// The non-planar paths of an object by layer, with their points' Z offsets from the layer's print_z in mm.
+static std::map<size_t, std::vector<double>> nonplanar_offsets(const PrintObject &object)
+{
+    std::map<size_t, std::vector<double>> offsets;
+    for (size_t layer_idx = 0; layer_idx < object.layer_count(); ++layer_idx) {
+        std::function<void(const ExtrusionEntity &)> visit = [&](const ExtrusionEntity &entity) {
+            if (const auto *path = dynamic_cast<const ExtrusionPath *>(&entity)) {
+                if (path->nonplanar)
+                    for (const Point3 &pt : path->polyline.points)
+                        offsets[layer_idx].push_back(unscale<double>(pt.z()));
+            } else if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
+                for (const ExtrusionEntity *child : collection->entities)
+                    visit(*child);
+            }
+        };
+        for (const LayerRegion *layerm : object.get_layer(int(layer_idx))->regions())
+            visit(layerm->fills);
+    }
+    return offsets;
+}
+
+TEST_CASE("Non-planar top surfaces follow a gently sloped top", "[PrintObject][NonPlanar]")
+{
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print,
+                           { { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" },
+                             { "nonplanar_enabled", "1" }, { "nonplanar_max_angle", "15" },
+                             { "nonplanar_max_height", "5" }, { "nonplanar_layers", "3" } });
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject &object = *print.objects().front();
+
+    const auto offsets = nonplanar_offsets(object);
+    // All the curved layers are printed by one layer, the one that reaches the tip of the cone at Z 8.
+    REQUIRE(offsets.size() == 1);
+    const size_t layer_idx = offsets.begin()->first;
+    CHECK(object.get_layer(int(layer_idx))->print_z >= 8. - EPSILON);
+
+    const auto [lowest, highest] = std::minmax_element(offsets.begin()->second.begin(), offsets.begin()->second.end());
+    // The nozzle never rises above the layer it prints from.
+    CHECK(*highest <= EPSILON);
+    // The paths follow the cone down to its rim at Z 5, and the lowest of the 3 curved layers is 2 layer
+    // heights below the surface.
+    const double print_z = object.get_layer(int(layer_idx))->print_z;
+    CHECK(print_z + *lowest == Catch::Approx(5. - 2 * 0.2).margin(0.15));
+
+    // The flat layers stop under the cone: the layer just below its tip holds nothing within the cone's footprint.
+    const Layer *below_tip = object.get_layer(int(layer_idx) - 1);
+    CHECK(area(below_tip->lslices) < sqr(scale_(1.)));
+}
+
+TEST_CASE("Non-planar top surfaces are off by default", "[PrintObject][NonPlanar]")
+{
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print, { { "layer_height", "0.2" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("Non-planar top surfaces taller than the maximum height are printed flat", "[PrintObject][NonPlanar]")
+{
+    // The cone is 3 mm high.
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print,
+                           { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_max_height", "2" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("The maximum height of non-planar top surfaces counts the curved layers below the top one", "[PrintObject][NonPlanar]")
+{
+    // The cone is 3 mm high and the 2 curved layers below the top one take the nozzle 2 * 0.2 mm deeper, 3.4 mm in all.
+    auto slice_with_max_height = [](const char *max_height) {
+        Print print;
+        Model model;
+        init_and_process_print({ cylinder_with_cone() }, print,
+                               { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_layers", "3" },
+                                 { "nonplanar_max_height", max_height } });
+        REQUIRE(print.objects().size() == 1);
+        return nonplanar_offsets(*print.objects().front()).size();
+    };
+    CHECK(slice_with_max_height("3.2") == 0);
+    CHECK(slice_with_max_height("3.5") == 1);
+}
+
+TEST_CASE("Non-planar top surfaces steeper than the maximum angle are printed flat", "[PrintObject][NonPlanar]")
+{
+    // The cone slopes by about 8.5 degrees.
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print,
+                           { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_max_angle", "5" },
+                             { "nonplanar_max_height", "5" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("Non-planar top surfaces are extruded below print_z without a flow change", "[PrintObject][NonPlanar]")
+{
+    const std::string gcode = Slic3r::Test::slice({ cylinder_with_cone() },
+                                                  { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" },
+                                                    { "nonplanar_max_height", "5" } });
+    // The nozzle leaves each curved path straight up.
+    CHECK(gcode.find("leave non-planar surface") != std::string::npos);
+
+    // Some extrusion goes to a Z between the rim and the tip of the cone, which no flat layer prints at: the
+    // flat layers are at multiples of 0.2 mm.
+    GCodeReader reader;
+    bool        extruded_off_layer = false;
+    reader.parse_buffer(gcode, [&extruded_off_layer](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.extruding(self) && line.has_z() && line.dist_XY(self) > 0.) {
+            const double z = line.new_Z(self);
+            const double steps = z / 0.2;
+            if (z > 5. && z < 8. && std::abs(steps - std::round(steps)) > 0.05)
+                extruded_off_layer = true;
+        }
+    });
+    CHECK(extruded_off_layer);
+}
+
+TEST_CASE("Conformal non-planar layers curve from flat at the bottom to the shape of the top", "[PrintObject][NonPlanar]")
+{
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print,
+                           { { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" },
+                             { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                             { "nonplanar_max_angle", "15" }, { "nonplanar_max_height", "5" },
+                             { "nonplanar_transition_height", "0" } });
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject &object = *print.objects().front();
+    REQUIRE(object.nonplanar_warp() != nullptr);
+
+    const auto offsets = nonplanar_offsets(object);
+    // The first layer stays flat, every layer above it is curved.
+    CHECK(offsets.count(0) == 0);
+    CHECK(offsets.size() + 1 == object.layer_count());
+
+    // Curved layers only ever go down from their flat Z, and more so the higher they are: the top layer goes down
+    // to the rim of the cone, 3 mm below its tip, a layer half way up about half as far.
+    auto deepest = [&offsets](size_t layer_idx) {
+        const std::vector<double> &o = offsets.at(layer_idx);
+        return *std::min_element(o.begin(), o.end());
+    };
+    for (const auto &[layer_idx, o] : offsets)
+        CHECK(*std::max_element(o.begin(), o.end()) <= EPSILON);
+    const size_t top_idx = object.layer_count() - 1;
+    CHECK(deepest(top_idx) < -2.);
+    CHECK(deepest(top_idx / 2) > deepest(top_idx) * 0.7);
+    CHECK(deepest(top_idx / 2) < deepest(top_idx) * 0.3);
+}
+
+TEST_CASE("Conformal non-planar layers stay flat for a top higher than the maximum height", "[PrintObject][NonPlanar]")
+{
+    // The cone is 3 mm high.
+    Print print;
+    Model model;
+    init_and_process_print({ cylinder_with_cone() }, print,
+                           { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                             { "nonplanar_max_height", "2" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(print.objects().front()->nonplanar_warp() == nullptr);
+    CHECK(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("Conformal non-planar layers are extruded between flat layer heights low in the object", "[PrintObject][NonPlanar]")
+{
+    const std::string gcode = Slic3r::Test::slice({ cylinder_with_cone() },
+                                                  { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" },
+                                                    { "nonplanar_mode", "conformal" }, { "nonplanar_max_height", "5" } });
+    // Below the cone, which starts at Z 5, the curved layers already leave the flat layer heights, multiples of 0.2 mm.
+    GCodeReader reader;
+    bool        extruded_off_layer = false;
+    reader.parse_buffer(gcode, [&extruded_off_layer](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (line.extruding(self) && line.has_z() && line.dist_XY(self) > 0.) {
+            const double z     = line.new_Z(self);
+            const double steps = z / 0.2;
+            if (z > 1. && z < 4.5 && std::abs(steps - std::round(steps)) > 0.05)
+                extruded_off_layer = true;
+        }
+    });
+    CHECK(extruded_off_layer);
+}
+
+TEST_CASE("The nozzle leaves a non-planar path straight up before it wipes", "[PrintObject][NonPlanar]")
+{
+    const char *mode = GENERATE("top_surfaces", "conformal");
+    const std::string gcode = Slic3r::Test::slice({ cylinder_with_cone() },
+                                                  { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" },
+                                                    { "nonplanar_mode", mode }, { "nonplanar_max_height", "5" },
+                                                    { "wipe", "1" } });
+    // Every move sideways that does not extrude, a travel or a wipe, happens at the layer's Z or above it, never at
+    // the Z of a curved path below it.
+    GCodeReader reader;
+    // The ";Z:" marker comes before the moves that end the layer below and before the move up to the new layer,
+    // so the new layer's Z counts only from its first extrusion.
+    double      next_layer_z = 0.;
+    double      layer_z      = 0.;
+    size_t      sideways_low = 0;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (const std::string_view comment = line.comment(); comment.substr(0, 2) == "Z:")
+            next_layer_z = std::stod(std::string(comment.substr(2)));
+        if (! line.cmd_is("G1") && ! line.cmd_is("G0"))
+            return;
+        const double z = line.new_Z(self);
+        if (line.extruding(self))
+            layer_z = next_layer_z;
+        else if (line.dist_XY(self) > EPSILON && z < layer_z - 0.05)
+            ++sideways_low;
+    });
+    INFO("mode " << mode);
+    CHECK(sideways_low == 0);
+}
+
+// A block 20 x 10 mm whose top is z(x) for x from 0 to 20: the profile in XZ extruded along Y. The profile has a
+// vertex every 0.5 mm, so the top is strips 0.5 mm wide and every downward ray on a 0.5 mm grid from the block's
+// corner runs exactly along an edge between two strips.
+static TriangleMesh block_with_top(const std::function<double(double)> &top_z)
+{
+    const int    strips = 40;
+    const double length = 20., width = 10.;
+    // The profile: along the top from x = length to 0, then the two bottom corners. Seen from -Y it runs
+    // counter-clockwise, so a triangle that follows it faces -Y.
+    std::vector<Vec2d> profile;
+    for (int i = strips; i >= 0; --i) {
+        const double x = length * i / strips;
+        profile.emplace_back(x, top_z(x));
+    }
+    profile.emplace_back(0., 0.);
+    profile.emplace_back(length, 0.);
+    indexed_triangle_set its;
+    const int n = int(profile.size());
+    for (double y : { 0., width })
+        for (const Vec2d &p : profile)
+            its.vertices.emplace_back(float(p.x()), float(y), float(p.y()));
+    // The ends: the profile is convex, so a fan triangulates it. Y = 0 faces -Y, Y = width faces +Y.
+    for (int i = 1; i + 1 < n; ++i) {
+        its.indices.emplace_back(0, i, i + 1);
+        its.indices.emplace_back(n, n + i + 1, n + i);
+    }
+    // The sides, one quad per profile edge.
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        its.indices.emplace_back(i, n + j, j);
+        its.indices.emplace_back(i, n + i, n + j);
+    }
+    return TriangleMesh(std::move(its));
+}
+
+// 3 mm thick at the ends, with an arch 1 mm high along X.
+static TriangleMesh arched_block_on_grid()
+{
+    return block_with_top([](double x) { const double u = (x - 10.) / 10.; return 3. + 1. * (1. - u * u); });
+}
+
+TEST_CASE("Conformal non-planar layers measure a top whose edges lie on the measuring grid", "[PrintObject][NonPlanar]")
+{
+    Print print;
+    Model model;
+    init_and_process_print({ arched_block_on_grid() }, print,
+                           { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                             { "nonplanar_max_height", "5" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(print.objects().front()->nonplanar_warp() != nullptr);
+    CHECK_FALSE(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("Conformal non-planar layers are off for a ramp steeper than the maximum angle", "[PrintObject][NonPlanar]")
+{
+    // 3 mm thick, rising 1.5 mm at 20 deg from X 5 mm on. Smoothed, the ramp is gentler than 15 deg, but the layers
+    // follow it as it is.
+    const double slope = std::tan(Geometry::deg2rad(20.));
+    auto ramp = [slope](double x) { return 3. + std::clamp((x - 5.) * slope, 0., 1.5); };
+    for (const char *angle : { "15", "25" }) {
+        Print print;
+        init_and_process_print({ block_with_top(ramp) }, print,
+                               { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                                 { "nonplanar_max_height", "5" }, { "nonplanar_max_angle", angle } });
+        REQUIRE(print.objects().size() == 1);
+        INFO("maximum angle " << angle);
+        CHECK((print.objects().front()->nonplanar_warp() != nullptr) == (std::string(angle) == "25"));
+    }
+}
+
+TEST_CASE("Conformal non-planar layers allow supports only below the transition height", "[PrintObject][NonPlanar]")
+{
+    // A stem 2 mm high under the cylinder with a cone: an overhang at Z 2, the top from 7 to 10 mm.
+    TriangleMesh mushroom = make_cylinder(10., 2.);
+    TriangleMesh head     = cylinder_with_cone();
+    head.translate(0.f, 0.f, 2.f);
+    mushroom.merge(head);
+    auto process = [](Print &print, const TriangleMesh &mesh, const char *transition) {
+        init_and_process_print({ mesh }, print,
+                               { { "layer_height", "0.2" }, { "initial_layer_print_height", "0.2" },
+                                 { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                                 { "nonplanar_max_height", "5" }, { "nonplanar_transition_height", transition },
+                                 { "enable_support", "1" }, { "support_type", "normal(auto)" } });
+        REQUIRE(print.objects().size() == 1);
+        return print.objects().front();
+    };
+    SECTION("An object without overhangs keeps its curved layers with supports on") {
+        Print print;
+        CHECK(process(print, cylinder_with_cone(), "0")->nonplanar_warp() != nullptr);
+    }
+    SECTION("Supports reaching the curved layers turn them off") {
+        // The layers curve from the first layer up, so the support under the overhang would meet them.
+        Print print;
+        CHECK(process(print, mushroom, "0")->nonplanar_warp() == nullptr);
+    }
+    SECTION("Supports ending below the transition height leave them on") {
+        // The layers curve from 3 mm below the top's lowest point, Z 4, above the overhang and its support.
+        Print print;
+        const PrintObject *object = process(print, mushroom, "3");
+        REQUIRE(object->nonplanar_warp() != nullptr);
+        // Smoothing the measured top lifts its lowest point, the cone's rim, a little above 7.
+        CHECK(object->nonplanar_warp()->z_base() == Catch::Approx(4.).margin(0.2));
+        CHECK(object->support_layer_count() > 0);
+        CHECK_FALSE(nonplanar_offsets(*object).empty());
+    }
 }

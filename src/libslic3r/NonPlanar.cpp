@@ -81,10 +81,18 @@ static bool nonplanar_enabled(const PrintObject &object, NonPlanarMode mode)
 static std::optional<double> surface_z_at(const sla::IndexedMesh &mesh, const Vec2d &xy, double z_top)
 {
     const double z_start = z_top + 1.;
-    const sla::IndexedMesh::hit_result hit = mesh.query_ray_hit({ xy.x(), xy.y(), z_start }, { 0., 0., -1. });
-    if (! hit.is_hit())
-        return std::nullopt;
-    return z_start - hit.distance();
+    // A ray along an edge or through a vertex can slip between the triangles there and hit the bottom of the object
+    // from inside, or nothing. That happens all over a mesh whose vertices lie on round coordinates when the rays
+    // are cast on a grid from its corner, so such a ray is cast again a micrometre or so to each side. Only a face
+    // the ray meets from outside, facing up, is the top.
+    static constexpr double d = 1e-3;
+    for (const Vec2d &nudge : { Vec2d(0., 0.), Vec2d(d, 0.7 * d), Vec2d(-0.7 * d, d), Vec2d(-d, -0.7 * d), Vec2d(0.7 * d, -d) }) {
+        const sla::IndexedMesh::hit_result hit = mesh.query_ray_hit({ xy.x() + nudge.x(), xy.y() + nudge.y(), z_start }, { 0., 0., -1. });
+        if (hit.is_hit() && ! hit.is_inside())
+            return z_start - hit.distance();
+    }
+    // Off the object, or every ray slipped.
+    return std::nullopt;
 }
 
 void PrintObject::detect_nonplanar_surfaces()
@@ -621,15 +629,23 @@ void PrintObject::build_nonplanar_warp()
             if (! on_part[i])
                 continue;
             low = std::min(low, smooth[i]);
-            if (ix + 1 < nx && on_part[i + 1])
-                steepest = std::max(steepest, std::abs(double(smooth[i + 1] - smooth[i])) / step);
-            if (iy + 1 < ny && on_part[i + nx])
-                steepest = std::max(steepest, std::abs(double(smooth[i + nx] - smooth[i])) / step);
         }
     // Where the smoothed top runs below the real one, the real one counts, so the flattened top never rises above
     // z_top.
     for (size_t i = 0; i < top.size(); ++i)
         top[i] = std::max(top[i], smooth[i]);
+    // The layers follow that top, so its slope is the one the nozzle has to clear: the smoothed one alone can be
+    // much gentler than a steep ramp.
+    for (size_t iy = 0; iy < ny; ++iy)
+        for (size_t ix = 0; ix < nx; ++ix) {
+            const size_t i = iy * nx + ix;
+            if (! on_part[i])
+                continue;
+            if (ix + 1 < nx && on_part[i + 1])
+                steepest = std::max(steepest, std::abs(double(top[i + 1] - top[i])) / step);
+            if (iy + 1 < ny && on_part[i + nx])
+                steepest = std::max(steepest, std::abs(double(top[i + nx] - top[i])) / step);
+        }
 
     const coordf_t layer_height = m_config.layer_height.value;
     const coordf_t z_top        = bbox.max.z();

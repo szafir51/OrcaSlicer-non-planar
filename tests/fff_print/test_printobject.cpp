@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <catch2/catch_all.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -1344,4 +1345,74 @@ TEST_CASE("The nozzle leaves a non-planar path straight up before it wipes", "[P
     });
     INFO("mode " << mode);
     CHECK(sideways_low == 0);
+}
+
+// A block 20 x 10 mm whose top is z(x) for x from 0 to 20: the profile in XZ extruded along Y. The profile has a
+// vertex every 0.5 mm, so the top is strips 0.5 mm wide and every downward ray on a 0.5 mm grid from the block's
+// corner runs exactly along an edge between two strips.
+static TriangleMesh block_with_top(const std::function<double(double)> &top_z)
+{
+    const int    strips = 40;
+    const double length = 20., width = 10.;
+    // The profile: along the top from x = length to 0, then the two bottom corners. Seen from -Y it runs
+    // counter-clockwise, so a triangle that follows it faces -Y.
+    std::vector<Vec2d> profile;
+    for (int i = strips; i >= 0; --i) {
+        const double x = length * i / strips;
+        profile.emplace_back(x, top_z(x));
+    }
+    profile.emplace_back(0., 0.);
+    profile.emplace_back(length, 0.);
+    indexed_triangle_set its;
+    const int n = int(profile.size());
+    for (double y : { 0., width })
+        for (const Vec2d &p : profile)
+            its.vertices.emplace_back(float(p.x()), float(y), float(p.y()));
+    // The ends: the profile is convex, so a fan triangulates it. Y = 0 faces -Y, Y = width faces +Y.
+    for (int i = 1; i + 1 < n; ++i) {
+        its.indices.emplace_back(0, i, i + 1);
+        its.indices.emplace_back(n, n + i + 1, n + i);
+    }
+    // The sides, one quad per profile edge.
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        its.indices.emplace_back(i, n + j, j);
+        its.indices.emplace_back(i, n + i, n + j);
+    }
+    return TriangleMesh(std::move(its));
+}
+
+// 3 mm thick at the ends, with an arch 1 mm high along X.
+static TriangleMesh arched_block_on_grid()
+{
+    return block_with_top([](double x) { const double u = (x - 10.) / 10.; return 3. + 1. * (1. - u * u); });
+}
+
+TEST_CASE("Conformal non-planar layers measure a top whose edges lie on the measuring grid", "[PrintObject][NonPlanar]")
+{
+    Print print;
+    Model model;
+    init_and_process_print({ arched_block_on_grid() }, print,
+                           { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                             { "nonplanar_max_height", "5" } });
+    REQUIRE(print.objects().size() == 1);
+    CHECK(print.objects().front()->nonplanar_warp() != nullptr);
+    CHECK_FALSE(nonplanar_offsets(*print.objects().front()).empty());
+}
+
+TEST_CASE("Conformal non-planar layers are off for a ramp steeper than the maximum angle", "[PrintObject][NonPlanar]")
+{
+    // 3 mm thick, rising 1.5 mm at 20 deg from X 5 mm on. Smoothed, the ramp is gentler than 15 deg, but the layers
+    // follow it as it is.
+    const double slope = std::tan(Geometry::deg2rad(20.));
+    auto ramp = [slope](double x) { return 3. + std::clamp((x - 5.) * slope, 0., 1.5); };
+    for (const char *angle : { "15", "25" }) {
+        Print print;
+        init_and_process_print({ block_with_top(ramp) }, print,
+                               { { "layer_height", "0.2" }, { "nonplanar_enabled", "1" }, { "nonplanar_mode", "conformal" },
+                                 { "nonplanar_max_height", "5" }, { "nonplanar_max_angle", angle } });
+        REQUIRE(print.objects().size() == 1);
+        INFO("maximum angle " << angle);
+        CHECK((print.objects().front()->nonplanar_warp() != nullptr) == (std::string(angle) == "25"));
+    }
 }
